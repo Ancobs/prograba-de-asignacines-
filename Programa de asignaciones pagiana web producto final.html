@@ -1,0 +1,272 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Programa de asignaciones</title>
+<meta name="claude:search" content="Generador de programa de asignaciones por semanas: presidente, lector de La Atalaya, micrófonos y acomodadores, miércoles y domingo. Se anotan los nombres, se reparte automáticamente, se edita cada casilla y se descarga como imagen o PDF.">
+<style>
+/* Barra de meses arriba, hoja tipo impresa al centro, lista de personas abajo */
+:root{--bg:#eef0f4;--card:#fff;--fg:#1b2030;--mut:#5d6579;--line:#cfd4df;--acc:#b3121d;--on:#fff;--font:system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14161c;--card:#1e222c;--fg:#eef0f6;--mut:#a3abbd;--line:#373d4c;--acc:#e0454f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14161c;--card:#1e222c;--fg:#eef0f6;--mut:#a3abbd;--line:#373d4c;--acc:#e0454f;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.45 var(--font)}
+main{max-width:1280px;margin:0 auto;padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:16px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 10px}
+p{margin:4px 0;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{display:grid;gap:4px;font-size:13px;color:var(--mut)}
+input,select,textarea,button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px 10px;max-width:100%}
+button{cursor:pointer}button.pri{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:600}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#scroll{overflow-x:auto;background:#fff;border-radius:10px;border:1px solid var(--line)}
+#sheet svg{display:block;width:100%;min-width:760px;height:auto}
+#sheet [data-k]{cursor:pointer}#sheet [data-k]:hover rect{fill:#fff6c2}
+.p{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.p input[type=text]{flex:1 1 180px}
+.chk{display:flex;gap:5px;align-items:center;font-size:14px;color:var(--fg)}
+dialog{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;width:min(440px,94vw);padding:16px}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog label{margin-bottom:10px}dialog select,dialog input,dialog textarea{width:100%}
+#msg{min-height:1.4em;color:var(--fg)}
+</style>
+<main>
+ <header><h1>Programa de asignaciones</h1><p>Anota las personas abajo, genera el programa y toca cualquier casilla para corregirla.</p></header>
+ <section class="card">
+  <div class="row">
+   <label>Mes inicial<input type="month" id="start"></label>
+   <label>Cuántos meses<select id="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+   <button class="pri" id="gen">Generar programa</button>
+   <button id="png">Descargar imagen</button>
+   <button id="pdf">Descargar PDF</button>
+   <button id="wipe">Borrar todo</button>
+  </div>
+  <p id="msg" role="status">Cargando…</p>
+ </section>
+ <div id="scroll"><div id="sheet"></div></div>
+ <section class="card">
+  <h2>Personas y sus asignaciones</h2>
+  <div id="people"></div>
+  <div class="row" style="margin-top:10px"><button id="add">Agregar persona</button></div>
+ </section>
+</main>
+<dialog id="dlg"><form method="dialog" id="form"></form></dialog>
+<script>
+const ROLES=[["pres","Presidente"],["lec","Lector Atalaya"],["mic","Micrófonos"],["aco","Acomodador"]];
+const MES=["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let people=[], prog={title:"",start:"",count:2,weeks:{}};
+let db=null, ready=false, armed=false;
+const say=t=>$("#msg").textContent=t;
+
+/* fechas */
+const iso=d=>d.toISOString().slice(0,10);
+function weeksOf(y,m){ /* la semana pertenece al mes de su jueves */
+ const out=[];let d=new Date(Date.UTC(y,m,1));
+ while(d.getUTCDay()!==4)d=new Date(+d+864e5);
+ while(d.getUTCMonth()===m){out.push(iso(new Date(+d-3*864e5)));d=new Date(+d+7*864e5)}
+ return out}
+function blocks(){
+ let [y,m]=prog.start.split("-").map(Number);m--;
+ return Array.from({length:+prog.count},(_,i)=>{const dt=new Date(Date.UTC(y,m+i,1));return{y:dt.getUTCFullYear(),m:dt.getUTCMonth(),w:weeksOf(dt.getUTCFullYear(),dt.getUTCMonth())}})}
+function dateLabel(k){
+ const a=new Date(k+"T00:00:00Z"),b=new Date(+a+6*864e5);
+ const d=x=>String(x.getUTCDate()).padStart(2,"0"),n=x=>MES[x.getUTCMonth()].toUpperCase();
+ if(a.getUTCMonth()===b.getUTCMonth())return d(a)+" A "+d(b)+" DE "+n(a);
+ return a.getUTCDate()+" DE "+n(a).slice(0,3)+". "+b.getUTCDate()+" DE "+n(b).slice(0,3)+(a.getUTCFullYear()!==b.getUTCFullYear()?". "+b.getUTCFullYear():".")}
+
+/* reparto */
+const blank=()=>({wed:{aco1:"",aco2:"",mic:""},sun:{pres:"",lec:"",aco1:"",aco2:"",mic:""}});
+function generate(){
+ const total={},byRole={},last={};
+ for(const b of blocks())for(const k of b.w){
+  const old=prog.weeks[k]||{},w=blank();
+  if(old.label)w.label=old.label;
+  for(const day of ["wed","sun"]){
+   if(old[day]?.special){w[day].special=old[day].special;continue}
+   const today={};
+   const slots=day==="sun"?["lec","pres","aco1","aco2","mic"]:["aco1","aco2","mic"];
+   for(const s of slots){
+    const role=s.startsWith("aco")?"aco":s;
+    const c=people.filter(p=>p.name.trim()&&p.roles.includes(role)).map(p=>p.name.trim())
+     .filter(n=>!(s==="aco2"&&n===w[day].aco1));
+    if(!c.length)continue;
+    const score=n=>(today[n]||0)*1000+(total[n]||0)*10+(byRole[role+n]||0)*14+(last[day+s]===n?25:0)+Math.random();
+    const best=c.map(n=>[score(n),n]).sort((x,y)=>x[0]-y[0])[0][1];
+    w[day][s]=best;today[best]=(today[best]||0)+1;total[best]=(total[best]||0)+1;
+    byRole[role+best]=(byRole[role+best]||0)+1;last[day+s]=best}
+  }
+  prog.weeks[k]=w}
+}
+
+/* dibujo */
+const cx=document.createElement("canvas").getContext("2d");
+const SERIF='"Noto Serif",Georgia,"Times New Roman",serif',BOLD='"Arial Black","Segoe UI",Arial,sans-serif';
+const wOf=(t,size,fam,wt)=>{cx.font=wt+" "+size+"px "+fam;return cx.measureText(t).width};
+function text(x,y,t,o={}){
+ let {size=15,fam=SERIF,wt=400,fill="#111",max=0,extra=""}=o;
+ if(max){const w=wOf(t,size,fam,wt);if(w>max)size=Math.max(8,size*max/w)}
+ return `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" font-family='${fam}' font-size="${size.toFixed(1)}" font-weight="${wt}" fill="${fill}" ${extra}>${esc(t)}</text>`}
+const box=(x,y,w,h,stroke,fill="#fff")=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+function wrap(t,max,size,wt){
+ const out=[];let line="";
+ for(const word of String(t).split(/\s+/).filter(Boolean)){
+  const n=line?line+" "+word:word;
+  if(line&&wOf(n,size,SERIF,wt)>max){out.push(line);line=word}else line=n}
+ if(line)out.push(line);return out}
+const X={lab:[14,168],aco:[186,190],mic:[380,168],pres:[560,164],lec:[728,164],saco:[896,196],smic:[1096,160]};
+const W=1270;
+const PAL=[{wh:"#fdd49a",ws:"#fff0c2",wb:"#f2c46d",sh:"#bfe6ff",ss:"#eafcff",sb:"#6f8fe8"},
+           {wh:"#fbc0c0",ws:"#fde0e0",wb:"#f29a9a",sh:"#d9ff9e",ss:"#e9fbd0",sb:"#48c78e"}];
+function specialLines(sp,width){return[
+ ...wrap(sp.title,width,15,700).map(t=>({t,fill:sp.black?"#111":"#c4161c",wt:700})),
+ ...wrap(sp.note||"",width,14,700).map(t=>({t,fill:"#14276b",wt:700}))]}
+function draw(){
+ let s="",y=108;
+ const title=prog.title||("PROGRAMA DE ASIGNACIONES "+blocks()[0].y);
+ const T=(extra,fill)=>text(W/2,56,title,{size:52,fam:BOLD,wt:900,fill,max:W-80,extra});
+ s+=`<g data-k="title">`+T('stroke="#b00d12" stroke-width="13" stroke-linejoin="round"',"#b00d12")+T('stroke="#fff" stroke-width="6" stroke-linejoin="round"',"#fff")+T("","#d0141b")+`</g>`;
+ blocks().forEach((b,i)=>{
+  const c=PAL[i%2];
+  s+=box(22,y+10,152,46,"#1d8a6c","#9ff2cf").replace("/>",' rx="12"/>');
+  s+=text(98,y+34,MES[b.m].toUpperCase(),{size:25,fam:BOLD,wt:900,fill:"#fff",max:136,extra:'stroke="#1b4f8f" stroke-width="5" paint-order="stroke" stroke-linejoin="round"'});
+  s+=box(186,y,362,30,c.wb,c.wh)+text(367,y+15,"MIÉRCOLES",{size:17,wt:700});
+  s+=box(560,y,696,30,c.sb,c.sh)+text(908,y+15,"DOMINGO",{size:17,wt:700});
+  [["aco","ACOMODADORES",0],["mic","MICRÓFONOS",0],["pres","PRESIDENTE",1],["lec","LECTOR - ATALAYA",1],["saco","ACOMODADORES",1],["smic","MICRÓFONOS",1]].forEach(([col,t,sun])=>{
+   const [x,w]=X[col];s+=box(x,y+34,w,30,sun?c.sb:c.wb,sun?c.ss:c.ws)+text(x+w/2,y+49,t,{size:13,wt:700,max:w-10})});
+  y+=68;
+  for(const k of b.w){
+   const wk=prog.weeks[k]||blank();
+   const ws=wk.wed.special&&specialLines(wk.wed.special,340),ss=wk.sun.special&&specialLines(wk.sun.special,670);
+   const h=Math.max(52,(ws?ws.length:0)*19+14,(ss?ss.length:0)*19+14);
+   const label=wk.label||dateLabel(k);
+   const lines=wrap(label,150,14,700);
+   s+=`<g data-k="label|${k}">`+box(14,y,168,h,c.wb)+lines.map((t,j)=>text(98,y+h/2+(j-(lines.length-1)/2)*17,t,{size:14,wt:700,max:158})).join("")+`</g>`;
+   const special=(day,x,w,list,stroke)=>`<g data-k="${day}|${k}">`+box(x,y,w,h,stroke)+list.map((l,j)=>text(x+w/2,y+h/2+(j-(list.length-1)/2)*19,l.t,{size:15,wt:l.wt,fill:l.fill,max:w-12})).join("")+`</g>`;
+   const cell=(day,col,names,stroke)=>{const [x,w]=X[col];
+    return `<g data-k="${day}|${k}">`+box(x,y,w,h,stroke)+names.map((n,j)=>text(x+w/2,y+h/2+(j-(names.length-1)/2)*20,n||"—",{size:15.5,max:w-10,fill:n?"#111":"#c4161c"})).join("")+`</g>`};
+   const aco=d=>[d.aco1?d.aco1+" (P)":"",d.aco2?d.aco2+" (A)":""];
+   s+=ws?special("wed",186,362,ws,c.wb):cell("wed","aco",aco(wk.wed),c.wb)+cell("wed","mic",[wk.wed.mic],c.wb);
+   s+=ss?special("sun",560,696,ss,c.sb):cell("sun","pres",[wk.sun.pres],c.sb)+cell("sun","lec",[wk.sun.lec],c.sb)+cell("sun","saco",aco(wk.sun),c.sb)+cell("sun","smic",[wk.sun.mic],c.sb);
+   y+=h+5}
+  y+=24});
+ return{svg:`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${y}" width="${W}" height="${y}"><rect width="${W}" height="${y}" fill="#fff"/>${s}</svg>`,h:y}}
+const render=()=>$("#sheet").innerHTML=draw().svg;
+
+/* guardar: en la base de la página y una copia en este navegador */
+let timer,chain=Promise.resolve();
+function save(){
+ if(!ready)return;
+ try{localStorage.setItem("asig",JSON.stringify({people,prog}))}catch(e){}
+ clearTimeout(timer);
+ timer=setTimeout(()=>{if(!db)return say("Guardado solo en este navegador.");
+  chain=chain.then(async()=>{
+   await db.doc("app/personas").set({list:people});
+   await db.doc("app/programa").set(prog);
+   say("Cambios guardados.")}).catch(()=>say("No se pudo guardar en línea. Revisa tu conexión y vuelve a hacer el cambio."))},600)}
+
+/* personas */
+function renderPeople(){
+ $("#people").innerHTML=people.length?people.map((p,i)=>`<div class="p"><input type="text" id="n${i}" data-i="${i}" value="${esc(p.name)}" placeholder="Nombre y apellido" aria-label="Nombre">${ROLES.map(([r,l])=>`<label class="chk"><input type="checkbox" id="c${i}${r}" data-i="${i}" data-r="${r}" ${p.roles.includes(r)?"checked":""}>${l}</label>`).join("")}<button data-del="${i}">Quitar</button></div>`).join(""):"<p>Todavía no hay personas. Toca “Agregar persona”.</p>"}
+$("#people").addEventListener("change",e=>{const t=e.target,p=people[t.dataset.i];if(!p)return;
+ if(t.dataset.r){p.roles=p.roles.filter(r=>r!==t.dataset.r);if(t.checked)p.roles.push(t.dataset.r)}else p.name=t.value.trim();save()});
+$("#people").addEventListener("click",e=>{const b=e.target.closest("[data-del]");if(!b)return;
+ if(!b.dataset.sure){b.dataset.sure=1;b.textContent="¿Seguro? Quitar";return}
+ people.splice(b.dataset.del,1);renderPeople();save()});
+$("#add").onclick=()=>{people.push({name:"",roles:[]});renderPeople();$("#n"+(people.length-1)).focus();save()};
+
+/* editor de casillas */
+function select(name,label,val,role){
+ const all=people.map(p=>p.name).filter(Boolean);
+ const good=people.filter(p=>p.name&&p.roles.includes(role)).map(p=>p.name);
+ const list=[...good,...all.filter(n=>!good.includes(n))];if(val&&!list.includes(val))list.push(val);
+ return `<label>${label}<select name="${name}"><option value="">— sin asignar —</option>${list.map(n=>`<option ${n===val?"selected":""} value="${esc(n)}">${esc(n)}${good.includes(n)?"":" (no marcado)"}</option>`).join("")}</select></label>`}
+let editing;
+$("#sheet").addEventListener("click",e=>{
+ const g=e.target.closest("[data-k]");if(!g||!ready)return;
+ const [type,k]=g.dataset.k.split("|");editing={type,k};let h="";
+ if(type==="title")h=`<h2>Título</h2><label>Texto (vacío = automático)<input name="title" value="${esc(prog.title)}"></label>`;
+ else if(type==="label")h=`<h2>Fecha de la semana</h2><label>Texto (vacío = automático)<input name="label" value="${esc(prog.weeks[k]?.label||"")}" placeholder="${esc(dateLabel(k))}"></label>`;
+ else{const d=(prog.weeks[k]||blank())[type],sp=d.special;
+  h=`<h2>${type==="wed"?"Miércoles":"Domingo"}, ${esc(dateLabel(k))}</h2>`;
+  if(type==="sun")h+=select("pres","Presidente",d.pres,"pres")+select("lec","Lector de La Atalaya",d.lec,"lec");
+  h+=select("aco1","Acomodador (P)",d.aco1,"aco")+select("aco2","Acomodador (A)",d.aco2,"aco")+select("mic","Micrófonos",d.mic,"mic");
+  h+=`<p>Para asamblea, visita u otro evento, escribe aquí. Reemplaza los nombres de este día.</p><label>Evento especial<textarea name="sp" rows="2">${esc(sp?.title)}</textarea></label><label>Tema o texto (opcional)<input name="note" value="${esc(sp?.note)}"></label><label class="chk"><input type="checkbox" name="both" style="width:auto">Poner el evento en miércoles y domingo</label>`}
+ h+=`<div class="row"><button class="pri" value="ok">Guardar</button><button value="no" formnovalidate>Cancelar</button></div>`;
+ $("#form").innerHTML=h;$("#dlg").returnValue="";$("#dlg").showModal()});
+$("#form").addEventListener("submit",e=>{
+ e.preventDefault();const v=e.submitter?.value,ok=v==="ok";
+ if(v==="prog"||v==="all"){
+  if(v==="all"){people=[];prog.title="";renderPeople()}
+  prog.weeks={};ensureWeeks();armed=false;$("#gen").textContent="Generar programa";render();save();say("Borrado.")}
+ if(ok){const f=new FormData(e.target),{type,k}=editing;
+  if(type==="title")prog.title=f.get("title").trim();
+  else{const w=prog.weeks[k]||(prog.weeks[k]=blank());
+   if(type==="label")w.label=f.get("label").trim();
+   else{const d=w[type];for(const key of Object.keys(blank()[type]))d[key]=f.get(key)||"";
+    const t=f.get("sp").trim(),other=type==="wed"?"sun":"wed";
+    if(t){d.special={title:t,note:f.get("note").trim()};if(f.get("both"))w[other].special={...d.special}}else delete d.special}}
+  render();save()}
+ $("#dlg").close()});
+
+/* controles */
+function ensureWeeks(){for(const b of blocks())for(const k of b.w)if(!prog.weeks[k])prog.weeks[k]=blank()}
+$("#start").onchange=$("#count").onchange=()=>{if(!ready)return;if($("#start").value)prog.start=$("#start").value;prog.count=+$("#count").value;ensureWeeks();armed=false;$("#gen").textContent="Generar programa";render();save()};
+$("#gen").onclick=()=>{
+ if(!ready)return;
+ if(!people.some(p=>p.name&&p.roles.length))return say("Primero agrega personas y marca sus asignaciones.");
+ const filled=blocks().some(b=>b.w.some(k=>{const w=prog.weeks[k];return w&&(w.sun.pres||w.wed.mic)}));
+ if(filled&&!armed){armed=true;$("#gen").textContent="Sí, repartir de nuevo";return say("Esto cambia los nombres de estos meses, también los que corregiste. Los eventos especiales se quedan.")}
+ armed=false;$("#gen").textContent="Generar programa";generate();render();save();say("Programa generado. Toca una casilla para corregirla.")};
+
+$("#wipe").onclick=()=>{
+ if(!ready)return;editing={type:"wipe"};
+ $("#form").innerHTML=`<h2>¿Qué quieres borrar?</h2><p>No se puede deshacer. “Borrar el programa” limpia todos los meses, con fechas cambiadas y eventos especiales, y conserva las personas.</p><div class="row" style="margin-top:12px"><button value="prog">Borrar el programa</button><button class="pri" value="all">Borrar todo, también las personas</button><button value="no" autofocus>Cancelar</button></div>`;
+ $("#dlg").showModal()};
+
+/* descargas */
+let dl=null;
+function toCanvas(){return new Promise((res,rej)=>{const {svg,h}=draw(),img=new Image();
+ img.onload=()=>{const c=document.createElement("canvas");c.width=W*2;c.height=Math.round(h*2);c.getContext("2d").drawImage(img,0,0,c.width,c.height);res(c)};
+ img.onerror=rej;img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg)})}
+function pdfFrom(c){ /* una hoja A4 horizontal con la imagen */
+ const jpg=atob(c.toDataURL("image/jpeg",.93).split(",")[1]);
+ const PW=842,PH=595,k=Math.min((PW-30)/c.width,(PH-30)/c.height),w=c.width*k,h=c.height*k;
+ const draw=`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${((PW-w)/2).toFixed(2)} ${((PH-h)/2).toFixed(2)} cm /I Do Q`;
+ const objs=["<</Type/Catalog/Pages 2 0 R>>","<</Type/Pages/Kids[3 0 R]/Count 1>>",
+  `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${PW} ${PH}]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>`,
+  `<</Type/XObject/Subtype/Image/Width ${c.width}/Height ${c.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${jpg.length}>>\nstream\n${jpg}\nendstream`,
+  `<</Length ${draw.length}>>\nstream\n${draw}\nendstream`];
+ let out="%PDF-1.4\n";const off=[];
+ objs.forEach((o,i)=>{off.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`});
+ const x=out.length;out+=`xref\n0 6\n0000000000 65535 f \n`+off.map(o=>String(o).padStart(10,"0")+" 00000 n \n").join("")+`trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
+ return new Blob([Uint8Array.from(out,ch=>ch.charCodeAt(0)&255)],{type:"application/pdf"})}
+async function download(kind){
+ if(!ready)return;
+ if(!dl)return say("Desde esta vista no se puede descargar. Abre la página en claude.ai con tu cuenta.");
+ try{const c=await toCanvas();
+  const data=kind==="pdf"?pdfFrom(c):await new Promise(r=>c.toBlob(r,"image/png"));
+  await dl.save({filename:`programa-asignaciones-${prog.start}.${kind}`,data})}
+ catch(e){say("No se descargó el archivo. Vuelve a intentarlo y acepta la confirmación.")}}
+$("#png").onclick=()=>download("png");$("#pdf").onclick=()=>download("pdf");
+
+/* arranque */
+function defaults(){const n=new Date(),d=new Date(Date.UTC(n.getFullYear(),n.getMonth()+1,1));prog.start=iso(d).slice(0,7)}
+function show(){$("#start").value=prog.start;$("#count").value=prog.count;ensureWeeks();render();renderPeople()}
+defaults();show();
+(async()=>{
+ const use=async n=>{try{return await window.claude?.use(n)??null}catch(e){return null}};
+ use("downloads").then(d=>dl=d);
+ db=await use("db");
+ try{
+  if(db){const [a,b]=await Promise.all([db.doc("app/personas").get(),db.doc("app/programa").get()]);
+   if(a.exists)people=JSON.parse(JSON.stringify(a.data().list||[]));
+   if(b.exists)prog=JSON.parse(JSON.stringify(b.data()))}
+  else{const c=JSON.parse(localStorage.getItem("asig")||"null");if(c){people=c.people;prog=c.prog}}
+ }catch(e){if(db)return say("No se pudieron cargar tus datos. Cierra y vuelve a abrir la página.")}
+ prog.weeks=prog.weeks||{};if(!prog.start)defaults();
+ ready=true;show();say(db?"Listo.":"Listo. Los cambios se guardan solo en este navegador.")
+})();
+</script>
+
+</body></html>
